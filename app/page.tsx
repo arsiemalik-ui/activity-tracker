@@ -20,6 +20,11 @@ function isStandalone(): boolean {
   )
 }
 
+function toLocalDateTimeInput(date: Date): string {
+  const offset = date.getTimezoneOffset() * 60000
+  return new Date(date.getTime() - offset).toISOString().slice(0, 16)
+}
+
 type NotifStatus = 'loading' | 'unsupported' | 'not-standalone' | 'default' | 'granted' | 'denied'
 
 export default function Home() {
@@ -27,10 +32,17 @@ export default function Home() {
   const [category, setCategory] = useState<string>(CATEGORIES[0])
   const [energy, setEnergy] = useState<string>('')
   const [content, setContent] = useState('')
+  const [logTime, setLogTime] = useState(() => toLocalDateTimeInput(new Date()))
   const [submitting, setSubmitting] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [notifStatus, setNotifStatus] = useState<NotifStatus>('loading')
   const [subscribing, setSubscribing] = useState(false)
+
+  // Edit state
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [editCategory, setEditCategory] = useState<string>(CATEGORIES[0])
+  const [editEnergy, setEditEnergy] = useState('')
+  const [editContent, setEditContent] = useState('')
 
   const fetchLogs = useCallback(async () => {
     const res = await fetch('/api/logs')
@@ -89,19 +101,43 @@ export default function Home() {
     if (!energy) return
     setSubmitting(true)
     try {
+      const logged_at = new Date(logTime).toISOString()
       await fetch('/api/log', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ category, energy, content: content.trim() }),
+        body: JSON.stringify({ category, energy, content: content.trim(), logged_at }),
       })
       setContent('')
       setEnergy('')
+      setLogTime(toLocalDateTimeInput(new Date()))
       setSubmitted(true)
       setTimeout(() => setSubmitted(false), 2500)
       await fetchLogs()
     } finally {
       setSubmitting(false)
     }
+  }
+
+  function startEdit(log: Log) {
+    setEditingId(log.id)
+    setEditCategory(log.category ?? CATEGORIES[0])
+    setEditEnergy(log.energy ?? '')
+    setEditContent(log.content ?? '')
+  }
+
+  async function saveEdit(id: number) {
+    await fetch(`/api/log/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category: editCategory, energy: editEnergy, content: editContent }),
+    })
+    setEditingId(null)
+    await fetchLogs()
+  }
+
+  async function deleteLog(id: number) {
+    await fetch(`/api/log/${id}`, { method: 'DELETE' })
+    setLogs(prev => prev.filter(l => l.id !== id))
   }
 
   function formatTime(dateStr: string) {
@@ -212,6 +248,17 @@ export default function Home() {
             />
           </div>
 
+          {/* Time */}
+          <div>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">Time <span className="text-slate-600">(change to backfill)</span></label>
+            <input
+              type="datetime-local"
+              value={logTime}
+              onChange={e => setLogTime(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors text-base"
+            />
+          </div>
+
           <button
             type="submit"
             disabled={submitting || !energy}
@@ -239,21 +286,90 @@ export default function Home() {
                         {formatTime(log.logged_at)}
                       </span>
                       <div className="flex-1 bg-slate-900 rounded-2xl px-4 py-3">
-                        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                          {log.category && (
-                            <span className="text-xs font-medium px-2 py-0.5 rounded-full"
-                              style={{ backgroundColor: (CATEGORY_COLORS[log.category] ?? '#6b7280') + '28', color: CATEGORY_COLORS[log.category] ?? '#9ca3af' }}>
-                              {log.category}
-                            </span>
-                          )}
-                          {log.energy && (
-                            <span className="text-xs font-medium" style={{ color: ENERGY_COLORS[log.energy] ?? '#9ca3af' }}>
-                              {ENERGY_ICONS[log.energy]} {log.energy}
-                            </span>
-                          )}
-                        </div>
-                        {log.content && (
-                          <p className="text-sm text-slate-300 leading-relaxed">{log.content}</p>
+                        {editingId === log.id ? (
+                          <div className="space-y-2">
+                            <select
+                              value={editCategory}
+                              onChange={e => setEditCategory(e.target.value)}
+                              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm focus:outline-none appearance-none"
+                            >
+                              {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                            <div className="flex gap-1.5">
+                              {ENERGY_LEVELS.map(level => (
+                                <button
+                                  key={level}
+                                  type="button"
+                                  onClick={() => setEditEnergy(level)}
+                                  className="flex-1 py-1.5 rounded-lg text-xs font-medium border transition-colors"
+                                  style={editEnergy === level
+                                    ? { backgroundColor: ENERGY_COLORS[level] + '22', color: ENERGY_COLORS[level], borderColor: ENERGY_COLORS[level] + '66' }
+                                    : { backgroundColor: 'transparent', color: '#64748b', borderColor: '#1e293b' }
+                                  }
+                                >
+                                  {ENERGY_ICONS[level]} {level}
+                                </button>
+                              ))}
+                            </div>
+                            <textarea
+                              value={editContent}
+                              onChange={e => setEditContent(e.target.value)}
+                              rows={2}
+                              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm resize-none focus:outline-none"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() => saveEdit(log.id)}
+                                disabled={!editEnergy}
+                                className="flex-1 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl text-xs font-semibold transition-colors"
+                              >
+                                Save
+                              </button>
+                              <button
+                                onClick={() => setEditingId(null)}
+                                className="flex-1 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-xs font-medium text-slate-300 transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                              {log.category && (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded-full"
+                                  style={{ backgroundColor: (CATEGORY_COLORS[log.category] ?? '#6b7280') + '28', color: CATEGORY_COLORS[log.category] ?? '#9ca3af' }}>
+                                  {log.category}
+                                </span>
+                              )}
+                              {log.energy && (
+                                <span className="text-xs font-medium" style={{ color: ENERGY_COLORS[log.energy] ?? '#9ca3af' }}>
+                                  {ENERGY_ICONS[log.energy]} {log.energy}
+                                </span>
+                              )}
+                              <div className="ml-auto flex gap-1.5">
+                                <button
+                                  onClick={() => startEdit(log)}
+                                  className="text-slate-600 hover:text-slate-300 transition-colors"
+                                >
+                                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                                  </svg>
+                                </button>
+                                <button
+                                  onClick={() => deleteLog(log.id)}
+                                  className="text-slate-600 hover:text-red-400 transition-colors"
+                                >
+                                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                            {log.content && (
+                              <p className="text-sm text-slate-300 leading-relaxed">{log.content}</p>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
